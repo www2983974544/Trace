@@ -1548,6 +1548,7 @@ mod tests {
                     gemini_model: "gemini-3.8-flash".to_string(),
                     gemini_base_url: String::new(),
                     theme: "dark".to_string(),
+                    privacy_blur_enabled: false,
                 },
             )
             .unwrap();
@@ -1575,6 +1576,7 @@ mod tests {
                     gemini_model: "gemini-3.6-flash".to_string(),
                     gemini_base_url: String::new(),
                     theme: "light".to_string(),
+                    privacy_blur_enabled: false,
                 },
             )
             .unwrap();

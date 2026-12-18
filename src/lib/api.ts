@@ -13,6 +13,7 @@ import type {
   LanServerInfo,
   LanSyncOutcome,
   LanSyncReceivedEvent,
+  LockStatus,
   PeriodType,
 } from './types';
 
@@ -49,6 +50,20 @@ export const getSettings = () => invoke<AppSettings>('get_settings');
 
 export const saveSettings = (settings: AppSettings) =>
   invoke<AppSettings>('save_settings', { settings });
+
+export const getLockStatus = () => invoke<LockStatus>('get_lock_status');
+
+export const verifyAppPassword = (password: string) =>
+  invoke<boolean>('verify_app_password', { password });
+
+export const setAppPassword = (
+  currentPassword: string | null,
+  newPassword: string,
+  hint: string,
+) => invoke<LockStatus>('set_app_password', { currentPassword, newPassword, hint });
+
+export const clearAppPassword = (currentPassword: string) =>
+  invoke<LockStatus>('clear_app_password', { currentPassword });
 
 export const testGeminiConnection = (apiKey: string, model: string, baseUrl: string) =>
   invoke<GeminiTestResult>('test_gemini_connection', { apiKey, model, baseUrl });

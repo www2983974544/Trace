@@ -4,6 +4,7 @@ mod db;
 mod export;
 mod gemini;
 mod lan_sync;
+mod security;
 
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +45,10 @@ pub fn run() {
             commands::import_backup_data,
             commands::get_settings,
             commands::save_settings,
+            commands::get_lock_status,
+            commands::verify_app_password,
+            commands::set_app_password,
+            commands::clear_app_password,
             commands::test_gemini_connection,
             commands::analyze_period_with_gemini,
             commands::list_ai_reports,

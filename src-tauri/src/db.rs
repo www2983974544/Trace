@@ -2,6 +2,8 @@ use chrono::{NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::security;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -44,6 +46,8 @@ pub struct AppSettings {
     pub gemini_model: String,
     pub gemini_base_url: String,
     pub theme: String,
+    #[serde(default)]
+    pub privacy_blur_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -53,8 +57,23 @@ impl Default for AppSettings {
             gemini_model: "gemini-3.8-flash".to_string(),
             gemini_base_url: String::new(),
             theme: "system".to_string(),
+            privacy_blur_enabled: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LockStatus {
+    pub enabled: bool,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppLockRecord {
+    password_hash: String,
+    hint: String,
 }
 
 pub fn init_db(conn: &Connection) -> Result<(), String> {
@@ -328,6 +347,7 @@ pub fn delete_ai_report(conn: &Connection, id: i64) -> Result<(), String> {
 }
 
 const SETTINGS_KEY: &str = "app_settings";
+const APP_LOCK_KEY: &str = "app_lock";
 
 pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
     let raw: Option<String> = conn
@@ -359,6 +379,7 @@ pub fn save_settings(conn: &Connection, settings: &AppSettings) -> Result<AppSet
             "light" | "dark" | "system" => settings.theme.clone(),
             _ => "system".to_string(),
         },
+        privacy_blur_enabled: settings.privacy_blur_enabled,
     };
     let json = serde_json::to_string(&normalized)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
@@ -369,6 +390,100 @@ pub fn save_settings(conn: &Connection, settings: &AppSettings) -> Result<AppSet
     )
     .map_err(|e| format!("Failed to save settings: {e}"))?;
     Ok(normalized)
+}
+
+fn read_app_lock(conn: &Connection) -> Result<Option<AppLockRecord>, String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![APP_LOCK_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取应用锁配置失败：{e}"))?;
+
+    match raw {
+        Some(json) => serde_json::from_str::<AppLockRecord>(&json)
+            .map(Some)
+            .map_err(|e| format!("应用锁配置已损坏：{e}")),
+        None => Ok(None),
+    }
+}
+
+pub fn get_lock_status(conn: &Connection) -> Result<LockStatus, String> {
+    match read_app_lock(conn)? {
+        Some(rec) => Ok(LockStatus {
+            enabled: true,
+            hint: rec.hint,
+        }),
+        None => Ok(LockStatus {
+            enabled: false,
+            hint: String::new(),
+        }),
+    }
+}
+
+pub fn verify_app_password(conn: &Connection, password: &str) -> Result<bool, String> {
+    match read_app_lock(conn)? {
+        Some(rec) => Ok(security::verify_password(password, &rec.password_hash)),
+        None => Ok(true),
+    }
+}
+
+pub fn set_app_password(
+    conn: &Connection,
+    current_password: Option<&str>,
+    new_password: &str,
+    hint: &str,
+) -> Result<LockStatus, String> {
+    if let Some(existing) = read_app_lock(conn)? {
+        let cur = current_password.unwrap_or("");
+        if !security::verify_password(cur, &existing.password_hash) {
+            return Err("当前密码不正确".to_string());
+        }
+    }
+
+    let password_hash = security::hash_password(new_password)?;
+    let normalized_hint: String = hint.trim().chars().take(80).collect();
+    let record = AppLockRecord {
+        password_hash,
+        hint: normalized_hint.clone(),
+    };
+    let json = serde_json::to_string(&record)
+        .map_err(|e| format!("序列化应用锁配置失败：{e}"))?;
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![APP_LOCK_KEY, json],
+    )
+    .map_err(|e| format!("保存应用锁失败：{e}"))?;
+
+    Ok(LockStatus {
+        enabled: true,
+        hint: normalized_hint,
+    })
+}
+
+pub fn clear_app_password(conn: &Connection, current_password: &str) -> Result<LockStatus, String> {
+    let Some(existing) = read_app_lock(conn)? else {
+        return Ok(LockStatus {
+            enabled: false,
+            hint: String::new(),
+        });
+    };
+
+    if !security::verify_password(current_password, &existing.password_hash) {
+        return Err("当前密码不正确".to_string());
+    }
+
+    conn.execute("DELETE FROM settings WHERE key = ?1", params![APP_LOCK_KEY])
+        .map_err(|e| format!("关闭应用锁失败：{e}"))?;
+
+    Ok(LockStatus {
+        enabled: false,
+        hint: String::new(),
+    })
 }
 
 #[cfg(test)]
@@ -412,5 +527,71 @@ mod tests {
         assert_eq!(recent[0].entry_date, "2026-11-18");
         assert_eq!(recent[0].preview.chars().count(), 140);
         assert_eq!(recent[1].entry_date, "2026-10-31");
+    }
+
+    #[test]
+    fn settings_deserialize_v12_backward_compat_and_privacy_blur() {
+        let conn = mem_db();
+        let legacy_json = r#"{"geminiApiKey":"k","geminiModel":"gemini-3.8-flash","geminiBaseUrl":"","theme":"dark"}"#;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            params![SETTINGS_KEY, legacy_json],
+        )
+        .unwrap();
+
+        let loaded = get_settings(&conn).unwrap();
+        assert_eq!(loaded.theme, "dark");
+        assert!(!loaded.privacy_blur_enabled);
+
+        let mut updated = loaded.clone();
+        updated.privacy_blur_enabled = true;
+        let saved = save_settings(&conn, &updated).unwrap();
+        assert!(saved.privacy_blur_enabled);
+        assert!(get_settings(&conn).unwrap().privacy_blur_enabled);
+    }
+
+    #[test]
+    fn app_lock_lifecycle_and_verification() {
+        let conn = mem_db();
+        assert_eq!(
+            get_lock_status(&conn).unwrap(),
+            LockStatus {
+                enabled: false,
+                hint: String::new()
+            }
+        );
+        assert!(verify_app_password(&conn, "").unwrap());
+
+        let status = set_app_password(&conn, None, "abcd", "  常用四位  ").unwrap();
+        assert_eq!(
+            status,
+            LockStatus {
+                enabled: true,
+                hint: "常用四位".to_string()
+            }
+        );
+        assert!(verify_app_password(&conn, "abcd").unwrap());
+        assert!(!verify_app_password(&conn, "1234").unwrap());
+
+        // Changing password with wrong current password fails
+        assert!(set_app_password(&conn, Some("wrong"), "efgh", "新提示").is_err());
+        assert!(verify_app_password(&conn, "abcd").unwrap());
+
+        // Changing password with correct current password succeeds
+        let changed = set_app_password(&conn, Some("abcd"), "efgh", "新提示").unwrap();
+        assert_eq!(changed.hint, "新提示");
+        assert!(!verify_app_password(&conn, "abcd").unwrap());
+        assert!(verify_app_password(&conn, "efgh").unwrap());
+
+        // Clearing password requires current password
+        assert!(clear_app_password(&conn, "wrong").is_err());
+        let cleared = clear_app_password(&conn, "efgh").unwrap();
+        assert_eq!(
+            cleared,
+            LockStatus {
+                enabled: false,
+                hint: String::new()
+            }
+        );
     }
 }

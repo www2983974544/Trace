@@ -7,20 +7,24 @@
   interface Props {
     anchorDate: string;
     selectedPeriod: PeriodType;
+    lockEnabled?: boolean;
     onSelectPeriod: (p: PeriodType) => void;
     onOpenAiPane: () => void;
     onOpenSync: () => void;
     onOpenSettings: () => void;
+    onLockNow?: () => void;
     onOpenChangelog: () => void;
   }
 
   let {
     anchorDate,
     selectedPeriod,
+    lockEnabled = false,
     onSelectPeriod,
     onOpenAiPane,
     onOpenSync,
     onOpenSettings,
+    onLockNow,
     onOpenChangelog,
   }: Props = $props();
 
@@ -89,8 +93,13 @@
   {/if}
 
   <div class="panel-footer">
-    <button type="button" class="link-btn" onclick={onOpenSync}>Wi-Fi 快传</button>
-    <button type="button" class="link-btn" onclick={onOpenSettings}>备份 / 设置</button>
+    <div class="footer-links">
+      <button type="button" class="link-btn" onclick={onOpenSync}>快传 / 备份</button>
+      <button type="button" class="link-btn" onclick={onOpenSettings}>设置</button>
+      {#if lockEnabled && onLockNow}
+        <button type="button" class="link-btn" onclick={onLockNow}>锁定</button>
+      {/if}
+    </div>
     <button
       type="button"
       class="ver-btn"
@@ -200,6 +209,14 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+  }
+
+  .footer-links {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
 
   .link-btn {

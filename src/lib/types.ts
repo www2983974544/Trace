@@ -34,6 +34,12 @@ export interface AppSettings {
   geminiModel: string;
   geminiBaseUrl: string;
   theme: 'system' | 'light' | 'dark' | string;
+  privacyBlurEnabled: boolean;
+}
+
+export interface LockStatus {
+  enabled: boolean;
+  hint: string;
 }
 
 export interface PeriodRange {

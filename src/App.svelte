@@ -4,11 +4,15 @@
   import CalendarGrid from './components/CalendarGrid.svelte';
   import ChangelogModal from './components/ChangelogModal.svelte';
   import ImmersiveEditor from './components/ImmersiveEditor.svelte';
+  import LockScreen from './components/LockScreen.svelte';
   import PeriodActionPanel from './components/PeriodActionPanel.svelte';
   import SettingsBackupModal from './components/SettingsBackupModal.svelte';
+  import SettingsPage from './components/SettingsPage.svelte';
+  import SpotlightBlur from './components/SpotlightBlur.svelte';
   import {
     exportBackupFile,
     getEntry,
+    getLockStatus,
     getMonthRecordedDates,
     getRecentEntries,
     getSettings,
@@ -16,10 +20,12 @@
     importBackupData,
     saveEntry,
     saveSettings,
+    stopLanSyncServer,
+    verifyAppPassword,
   } from './lib/api';
   import { formatDateWithWeekday, parseYmd } from './lib/prompts';
   import { APP_VERSION_LABEL } from './lib/version';
-  import type { AppSettings, Entry, EntrySummary, ImportResult, PeriodType } from './lib/types';
+  import type { AppSettings, Entry, EntrySummary, ImportResult, LockStatus, PeriodType } from './lib/types';
 
   let todayDate = $state('');
   let selectedDate = $state('');
@@ -34,8 +40,8 @@
   let recentEntries = $state<EntrySummary[]>([]);
 
   let selectedPeriod = $state<PeriodType>('week');
-  let desktopRightMode = $state<'editor' | 'ai'>('editor');
-  let mobileTab = $state<'today' | 'calendar' | 'ai'>('today');
+  let desktopRightMode = $state<'editor' | 'ai' | 'settings'>('editor');
+  let mobileTab = $state<'today' | 'calendar' | 'ai' | 'settings'>('today');
   let mobileEditing = $state(false);
 
   let settings = $state<AppSettings>({
@@ -43,9 +49,12 @@
     geminiModel: 'gemini-3.8-flash',
     geminiBaseUrl: '',
     theme: 'system',
+    privacyBlurEnabled: false,
   });
+  let lockStatus = $state<LockStatus>({ enabled: false, hint: '' });
+  let locked = $state(false);
   let modalOpen = $state(false);
-  let modalTab = $state<'sync' | 'backup' | 'settings'>('settings');
+  let modalTab = $state<'sync' | 'backup'>('sync');
   let changelogOpen = $state(false);
   let syncRefreshTick = $state(0);
   let ready = $state(false);
@@ -160,9 +169,60 @@
     applyTheme(saved.theme);
   }
 
-  function openModal(tab: 'sync' | 'backup' | 'settings') {
+  function openModal(tab: 'sync' | 'backup') {
     modalTab = tab;
     modalOpen = true;
+  }
+
+  function openSettingsPage() {
+    desktopRightMode = 'settings';
+    mobileTab = 'settings';
+    mobileEditing = false;
+  }
+
+  async function loadDiaryWorkspace() {
+    const today = await getTodayDate();
+    todayDate = today;
+    selectedDate = today;
+    loadedDate = today;
+
+    const { year, month } = parseYmd(today);
+    viewYear = year;
+    viewMonth = month;
+
+    const [todayEntry, dates, recent] = await Promise.all([
+      getEntry(today),
+      getMonthRecordedDates(year, month),
+      getRecentEntries(today, 15),
+    ]);
+    todayPreview = todayEntry;
+    editorContent = todayEntry?.content ?? '';
+    saveState = 'saved';
+    recordedDates = dates;
+    recentEntries = recent;
+  }
+
+  async function handleUnlock(password: string): Promise<boolean> {
+    const ok = await verifyAppPassword(password);
+    if (!ok) return false;
+    await loadDiaryWorkspace();
+    locked = false;
+    return true;
+  }
+
+  async function handleLockNow() {
+    if (!lockStatus.enabled) return;
+    await flushSave();
+    await stopLanSyncServer().catch(() => {});
+    modalOpen = false;
+    changelogOpen = false;
+    mobileEditing = false;
+    editorContent = '';
+    todayPreview = null;
+    recentEntries = [];
+    recordedDates = [];
+    loadedDate = '';
+    locked = true;
   }
 
   async function refreshAfterExternalChange() {
@@ -190,26 +250,18 @@
 
   onMount(async () => {
     try {
-      const [today, loadedSettings] = await Promise.all([getTodayDate(), getSettings()]);
-      todayDate = today;
-      selectedDate = today;
-      loadedDate = today;
+      const [loadedSettings, loadedLock] = await Promise.all([getSettings(), getLockStatus()]);
       settings = loadedSettings;
+      lockStatus = loadedLock;
       applyTheme(loadedSettings.theme);
 
-      const { year, month } = parseYmd(today);
-      viewYear = year;
-      viewMonth = month;
+      if (loadedLock.enabled) {
+        locked = true;
+        ready = true;
+        return;
+      }
 
-      const [todayEntry, dates, recent] = await Promise.all([
-        getEntry(today),
-        getMonthRecordedDates(year, month),
-        getRecentEntries(today, 15),
-      ]);
-      todayPreview = todayEntry;
-      editorContent = todayEntry?.content ?? '';
-      recordedDates = dates;
-      recentEntries = recent;
+      await loadDiaryWorkspace();
       ready = true;
     } catch (e) {
       initError = String(e);
@@ -231,6 +283,8 @@
   <main class="boot-state">
     <p>正在打开今日记录…</p>
   </main>
+{:else if locked}
+  <LockScreen hint={lockStatus.hint} onUnlock={handleUnlock} />
 {:else}
   <!-- Windows Desktop Layout (> 768px) -->
   <div class="desktop-layout">
@@ -251,10 +305,12 @@
         <PeriodActionPanel
           anchorDate={selectedDate}
           {selectedPeriod}
+          lockEnabled={lockStatus.enabled}
           onSelectPeriod={(p) => (selectedPeriod = p)}
           onOpenAiPane={() => (desktopRightMode = 'ai')}
           onOpenSync={() => openModal('sync')}
-          onOpenSettings={() => openModal('settings')}
+          onOpenSettings={openSettingsPage}
+          onLockNow={() => void handleLockNow()}
           onOpenChangelog={() => (changelogOpen = true)}
         />
       </div>
@@ -270,7 +326,17 @@
           showBackButton={true}
           onSelectPeriod={(p) => (selectedPeriod = p)}
           onBackToWrite={() => (desktopRightMode = 'editor')}
-          onOpenSettings={() => openModal('settings')}
+          onOpenSettings={openSettingsPage}
+        />
+      {:else if desktopRightMode === 'settings'}
+        <SettingsPage
+          {settings}
+          {lockStatus}
+          showBackButton={true}
+          onBackToWrite={() => (desktopRightMode = 'editor')}
+          onSaveSettings={handleSaveSettings}
+          onLockStatusChange={(next) => (lockStatus = next)}
+          onLockNow={() => void handleLockNow()}
         />
       {:else}
         <ImmersiveEditor
@@ -279,6 +345,7 @@
           {todayDate}
           content={editorContent}
           {saveState}
+          privacyBlurEnabled={settings.privacyBlurEnabled}
           onInput={handleEditorInput}
           onFlush={() => void flushSave()}
         />
@@ -296,6 +363,7 @@
           {todayDate}
           content={editorContent}
           {saveState}
+          privacyBlurEnabled={settings.privacyBlurEnabled}
           showBackButton={true}
           onInput={handleEditorInput}
           onFlush={() => void flushSave()}
@@ -315,9 +383,16 @@
                 onclick={() => (changelogOpen = true)}
               >{APP_VERSION_LABEL}</button>
             </div>
-            <button type="button" class="mob-util-btn" onclick={() => openModal('sync')}>
-              快传 / 设置
-            </button>
+            <div class="mob-top-actions">
+              {#if lockStatus.enabled}
+                <button type="button" class="mob-util-btn" onclick={() => void handleLockNow()}>
+                  锁定
+                </button>
+              {/if}
+              <button type="button" class="mob-util-btn" onclick={() => openModal('sync')}>
+                快传 / 备份
+              </button>
+            </div>
           </header>
 
           <button type="button" class="today-hero-card" onclick={() => void openTodayMobileEditor()}>
@@ -333,7 +408,9 @@
 
             <div class="hero-body">
               {#if todayPreview && todayPreview.content.trim()}
-                <p class="hero-preview">{todayPreview.content}</p>
+                <SpotlightBlur enabled={settings.privacyBlurEnabled} blurPx={5}>
+                  <p class="hero-preview">{todayPreview.content}</p>
+                </SpotlightBlur>
               {:else}
                 <p class="hero-placeholder">
                   今天还没有写下文字。<br />
@@ -364,7 +441,9 @@
                       <span class="recent-date">{formatDateWithWeekday(item.entryDate)}</span>
                       <span class="recent-words">{item.wordCount} 字</span>
                     </div>
-                    <p class="recent-snippet">{item.preview}</p>
+                    <SpotlightBlur enabled={settings.privacyBlurEnabled} blurPx={4.5}>
+                      <p class="recent-snippet">{item.preview}</p>
+                    </SpotlightBlur>
                   </button>
                 {/each}
               </div>
@@ -396,19 +475,31 @@
                 <span class="recent-date">{formatDateWithWeekday(selectedDate)}</span>
                 <span class="hero-cta">{editorContent.trim() ? '点击编辑 →' : '补录这一天 →'}</span>
               </div>
-              <p class="mob-selected-preview">
-                {editorContent.trim() ? editorContent : '这一天暂无内容，点击即可补写。'}
-              </p>
+              {#if editorContent.trim()}
+                <SpotlightBlur enabled={settings.privacyBlurEnabled} blurPx={4.5}>
+                  <p class="mob-selected-preview">{editorContent}</p>
+                </SpotlightBlur>
+              {:else}
+                <p class="mob-selected-preview">这一天暂无内容，点击即可补写。</p>
+              {/if}
             </button>
           </div>
-        {:else}
+        {:else if mobileTab === 'ai'}
           <AiAssistantPane
             anchorDate={selectedDate}
             period={selectedPeriod}
             hasApiKey={Boolean(settings.geminiApiKey.trim())}
             refreshKey={syncRefreshTick}
             onSelectPeriod={(p) => (selectedPeriod = p)}
-            onOpenSettings={() => openModal('settings')}
+            onOpenSettings={openSettingsPage}
+          />
+        {:else}
+          <SettingsPage
+            {settings}
+            {lockStatus}
+            onSaveSettings={handleSaveSettings}
+            onLockStatusChange={(next) => (lockStatus = next)}
+            onLockNow={() => void handleLockNow()}
           />
         {/if}
       </div>
@@ -432,6 +523,12 @@
           class:active={mobileTab === 'ai'}
           onclick={() => (mobileTab = 'ai')}
         >导出 &amp; AI</button>
+        <button
+          type="button"
+          class="nav-btn"
+          class:active={mobileTab === 'settings'}
+          onclick={() => (mobileTab = 'settings')}
+        >设置</button>
       </nav>
     {/if}
   </div>
@@ -439,9 +536,7 @@
   <SettingsBackupModal
     open={modalOpen}
     initialTab={modalTab}
-    {settings}
     onClose={() => (modalOpen = false)}
-    onSaveSettings={handleSaveSettings}
     onExportBackup={exportBackupFile}
     onImportBackup={handleImportBackup}
     onBeforeSync={flushSave}
@@ -545,6 +640,12 @@
     }
 
     .mob-brand-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .mob-top-actions {
       display: flex;
       align-items: center;
       gap: 6px;
@@ -762,7 +863,7 @@
 
     .mob-bottom-nav {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       border-top: 1px solid var(--border);
       background: var(--surface);
       padding-bottom: env(safe-area-inset-bottom);

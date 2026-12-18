@@ -4185,15 +4185,17 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "trace"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "futures-util",
+ "getrandom 0.2.17",
  "libc",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

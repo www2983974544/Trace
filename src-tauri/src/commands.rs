@@ -9,7 +9,7 @@ use tauri::Manager;
 
 use crate::{
     backup::{self, ImportResult},
-    db::{self, AiReport, AppSettings, Entry, EntrySummary},
+    db::{self, AiReport, AppSettings, Entry, EntrySummary, LockStatus},
     export::{self, ExportPreview, PeriodType},
     gemini,
     lan_sync::{self, LanPeer, LanServerInfo, LanSyncOutcome, SyncServerHandle},
@@ -187,6 +187,38 @@ pub fn save_settings(
 ) -> Result<AppSettings, String> {
     let conn = state.db.lock().map_err(|_| "数据库锁定失败".to_string())?;
     db::save_settings(&conn, &settings)
+}
+
+#[tauri::command]
+pub fn get_lock_status(state: State<'_, AppState>) -> Result<LockStatus, String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁定失败".to_string())?;
+    db::get_lock_status(&conn)
+}
+
+#[tauri::command]
+pub fn verify_app_password(state: State<'_, AppState>, password: String) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁定失败".to_string())?;
+    db::verify_app_password(&conn, &password)
+}
+
+#[tauri::command]
+pub fn set_app_password(
+    state: State<'_, AppState>,
+    current_password: Option<String>,
+    new_password: String,
+    hint: String,
+) -> Result<LockStatus, String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁定失败".to_string())?;
+    db::set_app_password(&conn, current_password.as_deref(), &new_password, &hint)
+}
+
+#[tauri::command]
+pub fn clear_app_password(
+    state: State<'_, AppState>,
+    current_password: String,
+) -> Result<LockStatus, String> {
+    let conn = state.db.lock().map_err(|_| "数据库锁定失败".to_string())?;
+    db::clear_app_password(&conn, &current_password)
 }
 
 #[tauri::command]
